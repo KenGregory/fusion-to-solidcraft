@@ -91,7 +91,11 @@ converted on macOS, the grades should match; list every difference.
 1. `py next_pass.py` and note what it says (designs and states wanted).
 2. Quit Fusion. Look up Fusion's memory when idle with one small design open (Task Manager, column
    *Commit size*, or Details → `Fusion360.exe`). Choose a cap about 3 GB above that, so a round is
-   forced to stop and Fusion has to be restarted at least once.
+   forced to stop and Fusion has to be restarted at least once. The loop ends Fusion from outside at
+   its hard cap, max(1.75 × cap, cap + 4) GB, read every 10 minutes, and one visit of a big assembly
+   can need more than that (the Windows test: about 29 GB for a 512-step design, past the 28 GB of
+   `--mem-cap 16`). If the list holds such a design, raise the cap to what that design needs (30 was
+   enough) and get the restart from the smaller designs.
 3. Start the loop in a terminal and leave the machine alone:
 
        py -I fusion\nightloop.py --select list --mem-cap <that cap> --jobs 2
@@ -106,8 +110,9 @@ converted on macOS, the grades should match; list every difference.
    extract`, then the loop translates and runs `next_pass.py` by itself ("translating", "next_pass",
    their output in `_nightloop-translate-1.log` and `_nightloop-next-pass-1.log`) and either fetches
    another pass or ends with `done: the translator needs nothing more from Fusion`. Also check that the loop refuses to start without an inventory
-   (rename `inventory.json` for a moment and run it: it must stop with "run InventoryHub first" and not
-   start Fusion).
+   (rename `inventory.json` for a moment and run it without `--select list`: it must stop with "run
+   InventoryHub first" and not start Fusion), and that a second loop started while one runs stops
+   with "another nightloop.py is running".
 4. Compare the grades in `rebuild-report.json` (the loop's last translation) with the first
    conversion.
 

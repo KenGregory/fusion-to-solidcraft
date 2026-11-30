@@ -23,6 +23,9 @@ Work left is counted from files, the same way ExtractTimeline decides what to re
 inventory (or of the list) without a .timeline.json yet, a file with states pending, and wanted
 states (_state_wanted.json, step 5) that the file does not hold.
 
+One loop at a time: it holds ~/cad/work/_nightloop.lock while it runs (a lock left by a loop that is
+gone is taken over). A run over the whole inventory refuses to start without the inventory.
+
 Needs the CrosslinkNightRun add-in in Fusion's AddIns folder (it starts ExtractTimeline when a
 request file appears). The loop: start Fusion if it is not running, ask for a run, wait for it to
 end; if designs are still open (the script stops itself when Fusion's memory passes its cap),
@@ -38,19 +41,19 @@ import glob, json, os, subprocess, sys, time
 
 WINDOWS = os.name == "nt"
 
-WORK = os.path.expanduser("~/cad/work")
-OUT = os.path.expanduser("~/cad/fusion-timeline")
+WORK = os.path.normpath(os.path.expanduser("~/cad/work"))
+OUT = os.path.normpath(os.path.expanduser("~/cad/fusion-timeline"))
 REQUEST, DONE, ALIVE = (os.path.join(WORK, n) for n in ("_run_request.json", "_run_done.json", "_nightrun_alive.txt"))
 WANTED = os.path.join(WORK, "_state_wanted.json")
 SELECT_LIST = os.path.join(WORK, "_reextract.txt")
-INVENTORY = os.path.expanduser("~/cad/fusion-inventory/inventory.json")
+INVENTORY = os.path.normpath(os.path.expanduser("~/cad/fusion-inventory/inventory.json"))
 APP = "Autodesk Fusion"                                             # macOS application name
 WIN_PROCESS = os.environ.get("FUSION_PROCESS", "Fusion360.exe")     # Windows process name
 MAX_ROUNDS = 120         # 26 Nov: big assemblies need about 100 states per round (30 rounds would end a pass of 2,800 states early); the no-progress check ends a stuck loop
 HARD_CAP_GB = 70.0        # if the script's own guard (40 GB) should fail: end Fusion from outside
 LOG = os.path.join(WORK, "_nightloop.log")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REBUILD = os.path.expanduser("~/cad/fusion-rebuild")
+REBUILD = os.path.normpath(os.path.expanduser("~/cad/fusion-rebuild"))
 SETTINGS = {}             # passed to ExtractTimeline through the add-in (see --mem-cap)
 
 
@@ -201,9 +204,10 @@ def open_designs():
                 if isinstance(r.get("state_step"), dict)
                 and (r["state_step"].get("frozen") or (r["state_step"].get("file") and not r["state_step"].get("error")))}
         missing = set(int(i) for i in wanted.get(key) or []) - have
-        if d.get("states_pending") or missing:
+        # 30 Nov: before-step inputs left for the next visit count as work too
+        if d.get("states_pending") or missing or d.get("inputs_pending"):
             left += 1
-            pending += d.get("states_pending") or len(missing)
+            pending += d.get("states_pending") or len(missing) or d.get("inputs_pending")
     return left, pending
 
 
@@ -359,9 +363,79 @@ def translate_and_plan(jobs, n):
     return not any(ln.startswith("nothing new") for ln in tail)
 
 
+LOCK = os.path.join(WORK, "_nightloop.lock")
+
+
+def _running(p):
+    """True if a process with id p exists."""
+    if WINDOWS:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        h = k32.OpenProcess(0x1000, False, p)          # query limited information
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(p, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def take_lock():
+    """30 Nov (Windows test): a second loop started by accident would remove and write the same
+    request files as the first. -> True if this loop holds the lock (a stale one is taken over)."""
+    for _ in range(2):
+        try:
+            fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                with open(LOCK, encoding="utf-8") as fh:
+                    other = int(fh.read().split()[0])
+            except (OSError, ValueError, IndexError):
+                other = None
+            if other and other != os.getpid() and _running(other):
+                say("another nightloop.py is running (process %d; %s). Stopping." % (other, LOCK))
+                return False
+            try:
+                os.remove(LOCK)                       # left by a loop that is gone
+            except OSError:
+                pass
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("%d %s\n" % (os.getpid(), time.strftime("%Y-%m-%d %H:%M:%S")))
+        return True
+    return False
+
+
+def drop_lock():
+    try:
+        with open(LOCK, encoding="utf-8") as fh:      # closed first: Windows keeps an open file
+            mine = int(fh.read().split()[0]) == os.getpid()
+        if mine:
+            os.remove(LOCK)
+    except (OSError, ValueError, IndexError):
+        pass
+
+
 def main():
-    global HARD_CAP_GB
     os.makedirs(WORK, exist_ok=True)
+    if not take_lock():
+        return 1
+    try:
+        return loop()
+    finally:
+        drop_lock()
+
+
+def loop():
+    global HARD_CAP_GB
     import argparse
     ap = argparse.ArgumentParser(description="Runs ExtractTimeline rounds unattended (see the top of this file).")
     ap.add_argument("--mem-cap", type=float, metavar="GB",
@@ -382,8 +456,11 @@ def main():
     if SETTINGS["SELECT"] == "list" and not scope():
         say("--select list, but %s is missing or empty: run next_pass.py first" % SELECT_LIST)
         return 1
-    if scope() is None and not os.path.exists(WANTED):
-        say("no inventory (%s) and no wanted list: run InventoryHub first" % INVENTORY)
+    # 30 Nov (Windows test): this refused only without the inventory *and* without a wanted list,
+    # so once next_pass.py had written one, a missing inventory started Fusion anyway. A run over
+    # the whole inventory needs the inventory; a list run is checked just above.
+    if SETTINGS["SELECT"] == "all" and scope() is None:
+        say("no inventory (%s): run InventoryHub first" % INVENTORY)
         return 1
     last_plan = None
     for n in range(1, a.max_passes + 1):

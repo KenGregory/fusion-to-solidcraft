@@ -28,7 +28,7 @@ SKETCH_GEOMETRY = True   # curve-by-curve sketch contents (the bulk of the outpu
 
 # Bumped whenever the captured shape changes, so re-running upgrades older files in place
 # instead of skipping them -- a resumable run should not also mean a stale one.
-SCHEMA = 26   # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
+SCHEMA = 27   # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
 
 # Crosslink 2026-11-15 (schema 22): steps whose result the rebuild could not reproduce. The
 # translator writes this list after a run ({"<path under OUT_DIR without suffix>": [step, ...]});
@@ -87,7 +87,7 @@ GROUPS = {
 
 # Try a few designs before committing to a whole hub. Each design has to be downloaded and
 # loaded to be read, so a smoke test on five beats discovering a problem on five hundred.
-INPUT_BUDGET_S = 1800    # Crosslink: per design, stop the before-step input reads after this many seconds
+INPUT_BUDGET_S = 1800    # Crosslink: per visit, seconds spent on before-step input reads (30 Nov: resumed next visit)
 MEASURE_BUDGET_S = 2400   # Crosslink: per design, stop per-step measuring after this many seconds (schema 25: was 600; a 160-step assembly with a linked motherboard needs more)
 LIMIT = 0        # every design (Crosslink: was 3 for the smoke test on 12 Nov)
 # ---------------------------------------------------------------------------
@@ -1162,6 +1162,32 @@ def mem_over(limit=None):
     return _CHUNK["stop"] is not None
 
 
+# Crosslink 2026-11-30: the before-step input reads stopped after INPUT_BUDGET_S of wall-clock time
+# from the start of a visit, measuring included. A faster machine got further, so the same design
+# came out with input faces on 7 more steps on Windows than on macOS, and the steps past the cut-off
+# never got theirs on any visit. Now only the time of the input reads counts, inputs read on an
+# earlier visit of the same version are taken over, and a design with steps left is visited again
+# (`inputs_pending`) until every step has its inputs.
+_INPUTS = {"old": {}, "s": 0.0, "new": 0, "reused": 0}
+
+
+def old_inputs(dest):
+    """Before-step inputs of an earlier read of this design: {index: (name, inputs)}."""
+    got = {}
+    try:
+        with open(dest, encoding="utf-8") as fh:
+            d = json.load(fh)
+        if d.get("schema", 0) < 25:
+            return got
+        for r in d.get("timeline") or []:
+            ins = (r.get("x") or {}).get("inputs") if isinstance(r.get("x"), dict) else None
+            if ins:
+                got[r.get("index")] = (r.get("name"), ins)
+    except Exception:
+        pass
+    return got
+
+
 def old_states(dest):
     """Frozen-state records of an earlier read of this design whose files are still there."""
     got = {}
@@ -1206,6 +1232,7 @@ def still_current(seen):
     after each extractor change cost hours on a big hub, and the old rule did exactly that:
       24, 25  body lists past the old cap of 200 bodies (big assemblies)
       26      mesh bases (designs modelled after their last mesh step)
+      27      before-step inputs that the old wall-clock budget cut off (inputs_lost)
     """
     schema = seen.get("schema", 0)
     if schema >= SCHEMA:
@@ -1222,7 +1249,21 @@ def still_current(seen):
         base, _why = _B.mesh_base(kinds, len(seen.get("final_meshes") or []))
         if base:
             return False
+    if schema < 27 and inputs_lost(seen):
+        return False
     return True
+
+
+def inputs_lost(seen):
+    """True if an older read stopped reading before-step inputs part way (its wall-clock budget):
+    after the last step that has inputs come steps of a kind that had them earlier, without."""
+    tl = seen.get("timeline") or []
+    has = [isinstance(r.get("x"), dict) and bool(r["x"].get("inputs")) for r in tl]
+    last = max((k for k, h in enumerate(has) if h), default=None)
+    if last is None:
+        return False
+    kinds = {tl[k].get("entity") for k in range(last + 1) if has[k]}
+    return any(r.get("entity") in kinds for r in tl[last + 1:])
 
 
 def has_state(st):
@@ -2948,6 +2989,7 @@ def describe_design(design, data_file, parts):
         if wanted:
             doc["states_wanted"] = len(wanted)
         _CHUNK.update(left=STATE_CHUNK, pending=0, new=0, reused=0)
+        _INPUTS.update(s=0.0, new=0, reused=0)
         prev = {"bodies": [], "meshes": []}   # as they stood after the step before
         del _PENDING_EXTRA[:]
         _EXPORT_S["s"] = 0.0
@@ -3103,13 +3145,23 @@ def describe_design(design, data_file, parts):
                     doc["measure_stopped_at_step"] = i
 
             if ent is not None and type(ent).__name__ not in X_NO_INPUT_READ:
-                try:
-                    ins = (rolled_back_to(i, lambda ent=ent: feature_inputs(ent))
-                           if time.time() - t_design < INPUT_BUDGET_S else None)
-                    if ins:
-                        rec.setdefault("x", {})["inputs"] = ins
-                except Exception as e:
-                    rec.setdefault("x", {})["inputs_error"] = str(e)[:120]
+                had = _INPUTS["old"].get(i)
+                if had and had[0] == rec.get("name"):
+                    rec.setdefault("x", {})["inputs"] = had[1]
+                    _INPUTS["reused"] += 1
+                elif _INPUTS["s"] < INPUT_BUDGET_S:
+                    t_in = time.time()
+                    try:
+                        ins = rolled_back_to(i, lambda ent=ent: feature_inputs(ent))
+                        if ins:
+                            rec.setdefault("x", {})["inputs"] = ins
+                            _INPUTS["new"] += 1
+                    except Exception as e:
+                        rec.setdefault("x", {})["inputs_error"] = str(e)[:120]
+                    _INPUTS["s"] += time.time() - t_in
+                else:
+                    doc.setdefault("inputs_stopped_at_step", i)
+                    doc["inputs_pending"] = doc.get("inputs_pending", 0) + 1
 
             if not got_x and ent is not None:
                 # No rollback for this step (mesh design, budget used up): read the extras in the
@@ -3141,7 +3193,8 @@ def describe_design(design, data_file, parts):
     if _CHUNK["pending"]:
         doc["states_pending"] = _CHUNK["pending"]
     doc["states_visit"] = {"new": _CHUNK["new"], "reused": _CHUNK["reused"],
-                           "fusion_mem_gb": fusion_mem_gb()}
+                           "inputs_new": _INPUTS["new"], "inputs_reused": _INPUTS["reused"],
+                           "inputs_s": round(_INPUTS["s"], 1), "fusion_mem_gb": fusion_mem_gb()}
 
     # Schema 22: the finished design with every body switched on, as one STEP file
     # (<design>.basefinal.step), and its mesh bodies as STL. The safety export of 14 Nov wrote
@@ -3457,7 +3510,7 @@ def run(context):
                         # Crosslink 2026-11-22: a design saved again since it was read is read again
                         same = seen.get("version") in (None, get(data_file, "versionNumber"))
                         if (same and still_current(seen) and not seen.get("states_pending")
-                                and not states_missing(dest, seen)):
+                                and not seen.get("inputs_pending") and not states_missing(dest, seen)):
                             skipped += 1
                             continue
                 except Exception:
@@ -3516,6 +3569,7 @@ def run(context):
                         _CHUNK["same_version"] = json.load(fh).get("version") == get(data_file, "versionNumber")
                 except Exception:
                     _CHUNK["same_version"] = False
+                _INPUTS["old"] = old_inputs(dest) if _CHUNK["same_version"] else {}
                 # Crosslink 2026-11-22: a design read again keeps the states it had. They were
                 # asked for by an earlier wanted list that may no longer name the design; without
                 # this a re-read dropped them and the rebuild lost its frozen steps.
@@ -3548,6 +3602,9 @@ def run(context):
                 ok += 1
                 # states left over: the same design again, as long as a visit gets somewhere
                 if info.get("states_pending") and _CHUNK["new"] > 0 and again_now < 20:
+                    again = again_now + 1
+                # 30 Nov: inputs left over, the same way (a visit that read none gets nowhere)
+                elif info.get("inputs_pending") and _INPUTS["new"] > 0 and again_now < 20:
                     again = again_now + 1
             except Exception as e:
                 failed += 1
