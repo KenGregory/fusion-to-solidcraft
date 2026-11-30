@@ -160,6 +160,19 @@ Grades, first conversion against the loop's last translation:
 
 3 of 6 match Fusion after the loop (1 before).
 
+## Comparison with the macOS run
+
+Compared design by design with the macOS run of the same translator (main f4f6895, `--all --verify
+--jobs 4`). All six sampled designs have the same grade, the same steps total / translated / frozen
+(one exception below) and the same volume drift to 3 or 4 significant digits.
+
+The exception is design F: 263 steps translated on Windows, 262 on macOS. Exactly 7 offset-faces
+steps differ. On macOS they are untranslated ("no face geometry captured"); on Windows 6 of them fail
+in SolidCraft and 1 diverges, so the grade and the drift do not change. The cause is
+`INPUT_BUDGET_S` in ExtractTimeline: the faces a step works on are read before the step only during
+the first 30 minutes of a design visit. The Windows machine got further in that time than the Mac.
+The extraction therefore depends on the machine's speed (see open problem 9).
+
 ## Open problems (described, not fixed: they concern macOS too)
 
 1. **Memory cap and big assemblies.** One visit of design F needs more memory than `--mem-cap 16`'s
@@ -188,3 +201,7 @@ Grades, first conversion against the loop's last translation:
    UTF-8 mode would still fail on a design name outside cp1252 (none in this hub).
 8. Cosmetic: paths in messages mix separators (`C:\Users\<user>/cad/fusion-inventory`,
    `C:\Users\<user>/cad/work\_nightloop-translate-1.log`); they work.
+9. **The extraction depends on the machine's speed.** ExtractTimeline stops reading the inputs a
+   step works on (the faces before the step) once a design visit has run for `INPUT_BUDGET_S`
+   (30 min). Steps past that point have no input faces, and a faster machine gets further. Design F
+   differs between the platforms for this reason, and 8 more of its steps lack their faces on both.
