@@ -2356,6 +2356,41 @@ HANDLERS = {
 }
 
 
+def _same_bodies(a, b):
+    """Two body lists that are the same bodies (name, component, volume)."""
+    def sig(lst):
+        return sorted(((x.get("name") or ""), (x.get("component") or ""), x.get("volume_mm3") or 0.0)
+                      for x in lst if isinstance(x, dict) and x.get("solid") is not False)
+    sa, sb = sig(a), sig(b)
+    return len(sa) == len(sb) and all(
+        x[0] == y[0] and x[1] == y[1] and abs(x[2] - y[2]) <= 1e-6 * max(abs(x[2]), abs(y[2]), 1.0)
+        for x, y in zip(sa, sb))
+
+
+def saved_marker(doc):
+    """Crosslink 2026-11-30: (steps active when the design was saved, source) when Fusion's
+    timeline marker was not at the end, else None.
+
+    The extractor records the marker (`marker_position`). For a timeline read before it did,
+    the marker is found from the bodies: the final state (`final_bodies`, read at the saved
+    marker) differs from the state after the last step but equals the state after an earlier
+    one. Steps that change no body (a sketch) cannot be told apart there, so the marker is put
+    after the last of them, which builds the same bodies.
+    """
+    tl = doc.get("timeline") or []
+    m = doc.get("marker_position")
+    if isinstance(m, int) and not isinstance(m, bool):
+        return (m, "recorded") if 0 <= m < len(tl) else None
+    fb = doc.get("final_bodies")
+    if not isinstance(fb, list) or not fb or not tl:
+        return None
+    measured = [i for i, s in enumerate(tl) if isinstance(s.get("bodies_after"), list)]
+    if not measured or measured[-1] != len(tl) - 1 or _same_bodies(tl[-1]["bodies_after"], fb):
+        return None
+    hits = [i for i in measured if _same_bodies(tl[i]["bodies_after"], fb)]
+    return (hits[-1] + 1, "inferred from the final bodies") if hits else None
+
+
 def disambiguate_bodies(doc):
     """Crosslink 2026-11-15 (evening): give bodies that share a name across components a name
     of their own ("Body1 [Lid]"). Fusion only keeps body names apart inside a component; the
@@ -2388,9 +2423,12 @@ def disambiguate_bodies(doc):
 
 def translate(doc, with_constraints=False, cli=None):
     """Timeline document -> (command script, coverage report)."""
+    # before the renaming below, which leaves `final_bodies` as they are
+    marker = saved_marker(doc)
     shared_names = disambiguate_bodies(doc)
     cmds = []
     steps = []
+    cmd_end = []      # len(cmds) after each step
     ctx = {"sketches": set(), "constraints": with_constraints, "cli": cli,
            "src_dir": doc.get("_dir")}
     vol_offset[threading.get_ident()] = {}
@@ -2568,8 +2606,26 @@ def translate(doc, with_constraints=False, cli=None):
                 # a component: pair the names again against what stands in the rebuild.
                 ctx["names"], _, ctx["groups"] = match_bodies(ctx["fusion_bodies"], ctx["built"])
         steps.append(rec)
+        cmd_end.append(len(cmds))
 
     finish = finish_structure(cmds, ctx, cli) if cli and ctx.get("built") else {}
+
+    # Crosslink 2026-11-30: a design saved with its timeline marker rolled back is, in Fusion,
+    # the state at the marker; the steps after it wait in the timeline. Roll the rebuild's
+    # marker to the same place, or its result holds what those steps make and Fusion does not.
+    rolled = None
+    if marker is not None:
+        kept, source = marker
+        rolled = {"fusion_steps_kept": kept, "fusion_steps": len(steps), "source": source}
+        if cli:
+            res, err = (_cli_json(cli, ["eval"], cmds[:cmd_end[kept - 1]]) if kept
+                        else ({"timeline": []}, None))
+            if not err and isinstance(res, dict):
+                n = len(res.get("timeline") or [])
+                cmds.append({"command": "timeline.roll_to", "params": {"position": n}})
+                rolled["features_kept"] = n
+            else:
+                rolled["error"] = (err or "no output")[:200]
 
     done = sum(1 for s in steps if s["status"] in ("translated", "carried"))
     frozen = sum(1 for s in steps if s["status"] == "frozen")
@@ -2590,11 +2646,14 @@ def translate(doc, with_constraints=False, cli=None):
         "commands": len(cmds),
         "substituted_model_params": substituted,
         "structure": finish,
+        "marker_rolled_back": rolled,
         "parameters_refused": dropped_params,
         # Fusion's manifest volume is of the visible bodies; the rebuild holds the hidden ones
         # too. With hidden bodies the last body comparison is the judge, not the volume.
         "fusion_hidden_bodies": sum(1 for b in ctx.get("fusion_bodies") or [] if b.get("visible") is False),
+        # The last step's bodies are the design's final state only with the marker at the end.
         "final_bodies_match": bool(ctx.get("built") is not None and ctx.get("fusion_bodies")
+                                   and not (rolled and "features_kept" not in rolled)
                                    and match_bodies(ctx["fusion_bodies"], ctx["built"])[1]),
         "body_names_shared_across_components": shared_names,
         "steps": steps,

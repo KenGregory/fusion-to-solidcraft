@@ -2983,6 +2983,14 @@ def describe_design(design, data_file, parts):
                         doc["mesh_base_refused"] = why
         except Exception:
             pass
+        # Crosslink 2026-11-30: where the marker stood when the design was saved. A design kept
+        # with its marker rolled back shows (and exports) the state at the marker, while the
+        # steps after it are still in the timeline; the rebuild rolls its own marker there too.
+        try:
+            doc["marker_position"] = tl.markerPosition
+            doc["timeline_count"] = tl.count
+        except Exception:
+            pass
         t_design = time.time()
         measuring = MEASURE_EACH_STEP
         wanted = wanted_steps() | _CHUNK.get("keep", set())

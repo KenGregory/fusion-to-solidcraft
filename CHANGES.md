@@ -81,6 +81,7 @@ Which designs are read:
 - A design already read is skipped. It is read again only when Fusion saved a new version of it, when a newer schema
   changes something for it (`still_current`), or when the rebuild asks for a state its file does not hold yet
   (`states_missing`). A design read again keeps the frozen states it had.
+- Records where the timeline marker stood when the design was saved (`marker_position`, `timeline_count`).
 
 ## timeline_to_solidcraft.py (the translator)
 
@@ -100,6 +101,9 @@ Which designs are read:
 - Writes `state-wanted.json` (what the next extraction should fetch) after every run.
 - `--jobs`, `--verify-timeout` and an automatic second try of designs that ran out of time.
 - A later run builds only designs whose input changed since the last one (`--full` builds all).
+- A design saved with its timeline marker rolled back is rebuilt with SolidCraft's marker at the same place
+  (`timeline.roll_to`): the steps after it stay in the history, and the result is the state Fusion shows. The
+  extractor records the marker (`marker_position`); for older timelines it is found from the final bodies.
 
 ## Known SolidCraft import limits seen along the way
 
