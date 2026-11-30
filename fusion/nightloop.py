@@ -326,7 +326,11 @@ def step(name, cmd, log):
     say("%s: %s" % (name, " ".join([os.path.basename(cmd[1])] + [c.replace(home, "~") for c in cmd[2:]])))
     began = time.time()
     with open(log, "w", encoding="utf-8") as fh:
-        rc = subprocess.call(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=REPO)
+        # 30 Nov (Windows test): a Python whose output goes to a file writes in the ANSI code page
+        # there (cp1252), so a design name outside it ended the step with "UnicodeEncodeError:
+        # 'charmap' codec can't encode characters". The log is read back as UTF-8: write it so.
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        rc = subprocess.call(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=REPO, env=env)
     with open(log, encoding="utf-8", errors="replace") as fh:
         tail = [ln.rstrip() for ln in fh if ln.strip()]
     say("%s ended (exit %d, %d min), output in %s" % (name, rc, (time.time() - began) // 60, log))
