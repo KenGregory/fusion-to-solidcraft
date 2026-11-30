@@ -171,6 +171,16 @@ def check(cli, step_path, expected, out_dir, rel, convert, thumbs):
     return rec
 
 
+
+def utf8_output():
+    """30 Nov (Windows test): with its output redirected to a file, a Windows Python writes in the
+    ANSI code page (cp1252), and a design name outside it ends the run with UnicodeEncodeError.
+    The output is UTF-8 everywhere else (macOS, a Windows console, the night loop's logs)."""
+    for st in (sys.stdout, sys.stderr):
+        if (getattr(st, "encoding", "") or "").lower().replace("-", "") != "utf8" and hasattr(st, "reconfigure"):
+            st.reconfigure(encoding="utf-8")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cli", default=DEFAULT_CLI)
@@ -266,4 +276,5 @@ def main():
 
 
 if __name__ == "__main__":
+    utf8_output()
     sys.exit(main())

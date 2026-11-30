@@ -50,6 +50,16 @@ def pending_inputs(timelines, skip):
                 yield key, doc
 
 
+
+def utf8_output():
+    """30 Nov (Windows test): with its output redirected to a file, a Windows Python writes in the
+    ANSI code page (cp1252), and a design name outside it ends the run with UnicodeEncodeError.
+    The output is UTF-8 everywhere else (macOS, a Windows console, the night loop's logs)."""
+    for st in (sys.stdout, sys.stderr):
+        if (getattr(st, "encoding", "") or "").lower().replace("-", "") != "utf8" and hasattr(st, "reconfigure"):
+            st.reconfigure(encoding="utf-8")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--wanted", default=os.path.join(HOME, "cad", "fusion-rebuild", "state-wanted.json"),
@@ -127,4 +137,5 @@ def main():
 
 
 if __name__ == "__main__":
+    utf8_output()
     sys.exit(main())
