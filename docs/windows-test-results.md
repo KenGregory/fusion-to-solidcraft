@@ -1,0 +1,207 @@
+# Windows test: results
+
+The plan in [`windows-test.md`](windows-test.md), followed section by section on 29 and 30 November
+2026, on the same hub as the macOS run. Designs are named A to F; the mapping stays with the owner.
+
+## Machine
+
+| What | Version |
+|---|---|
+| Windows | Windows 11 Pro 10.0.26300 (ANSI code page 1252, `LongPathsEnabled` = 0) |
+| CPU, RAM | AMD Ryzen 9 5950X (16 cores), 64 GB |
+| Fusion | 2706.1.17 |
+| SolidCraft | `solidcraft-cli 0.41.0` (as on macOS), installed at `C:\Program Files\SolidCraft\solidcraft-cli.exe` |
+| Python | 3.12.2 (`C:\Python312`) for every step and the loop; the `py` launcher also has 3.15.2 |
+
+## Summary
+
+| Section | Result |
+|---|---|
+| 0. Set up | passed |
+| 1. Without Fusion | passed |
+| 2. Inventory | passed, counts identical to macOS |
+| 3. Backup | passed after a fix (first run aborted on a hub listing error) |
+| 4. Extract a sample | passed |
+| 5. Convert | passed after a Windows fix (the step check fell back to `eval`: 85 min instead of 5) |
+| 6. Night loop | passed after two Windows fixes (launcher, add-in manifest); one more encoding fix |
+
+Five commits on this branch, each with what failed and why the fix is right:
+
+| Commit | Windows only | What |
+|---|---|---|
+| ExportAllDesigns: retry hub listing calls with exponential backoff | no (made at the owner's request) | a transient `InternalValidationError` from `DataFiles.item` ended the backup |
+| Translator: read the SolidCraft session without select() on Windows | yes | `select()` on a pipe: `WinError 10093` at every step check |
+| Night loop: start Fusion with the launcher that has its .ini | yes | the loop started a `FusionLauncher.exe` that cannot start Fusion |
+| CrosslinkNightRun: let Fusion for Windows load the add-in | yes | its manifest said `"supportedOS": "mac"` |
+| Night loop: the translator and next_pass.py write their logs as UTF-8 | yes | a design name outside cp1252 would end the loop's translation |
+
+## 0. Set up: passed
+
+- Python 3.12.2 and SolidCraft 0.41.0 were already installed; nothing was installed for the test.
+- `find_cli()` finds `solidcraft-cli.exe` without `SOLIDCRAFT_CLI`, also with `PATH` cut down to the
+  Windows folders (it is found in `%ProgramFiles%\SolidCraft`).
+- `py install.py --addin` names `%APPDATA%\Autodesk\Autodesk Fusion 360\API`; the three scripts appear
+  under Scripts, CrosslinkNightRun under Add-Ins (but see section 6: Fusion did not load it).
+
+## 1. Without Fusion: passed
+
+`test_buckets.py`: built-in cases pass. `run_golden.py`: all 6 cases and the parametric rebuild check
+pass, drift at most 1.4e-12, 3 s. No translator or SolidCraft difference between the platforms.
+
+## 2. Inventory: passed
+
+| | Windows | macOS |
+|---|---|---|
+| Fusion designs / other files | 215 / 5 | 215 / 5 |
+| parametric / mesh-base / geometry-only | 137 / 15 / 63 | 137 / 15 / 63 |
+| designs with real work | 154 | 154 |
+| assemblies / big | 57 / 24 | 57 / 24 |
+| could not open / listing errors | 0 / 0 | 0 |
+| run time | 27 min 43 s | about 10 min |
+
+Path length for all designs: longest 191 characters, 0 over 259.
+
+## 3. Backup: passed after a fix
+
+- **First attempt failed** while listing the hub, before anything was written:
+  `RuntimeError: 2 : InternalValidationError : status.isOk() && files` from `folder.dataFiles.item(i)`
+  in `collect()`. InventoryHub had listed the same hub shortly before without an error, so this is a
+  transient failure of Fusion's cloud data service, not a path or encoding problem. `collect()` was the
+  only hub walk without error handling. Fixed (owner's request): every listing call is retried with
+  exponential backoff (7 tries, about 30 s); a call that keeps failing stops the run with the folder
+  named, and nothing is skipped (a skipped design would be marked `gone_from_hub`).
+- **First run:** `found 215 new 215 changed 0 moved 0 unchanged 0 failed 0 gone 0 (48m 15s)` (macOS:
+  about 30 min). 215 `.step` and 215 `.f3d`, no temporary files left, no manifest record with an error;
+  206 designs with a Fusion volume, 9 with 0 bodies.
+- **Second run at once:** `found 215 new 0 changed 0 moved 0 unchanged 215 failed 0 gone 0 (0m 0s)`,
+  no design opened.
+- Longest path under `fusion-export`: 175 characters; no export failed on the path length.
+
+## 4. Extract a sample: passed
+
+Six designs: A and B parametric, C mesh-base, D geometry-only, E an assembly, F the design with the
+most timeline steps (512; also a big assembly of 681 bodies). A's name has a non-ASCII character.
+
+- **First run:** 4962 s (83 min), of which design F 3489 s. `summary.json`: `source` = `read from the
+  inventory of 2026-11-29T11:20:32`, 6 found, none changed since the inventory. Schema 26 for all, no
+  error on any step; D records `this is not a parametric design` (expected) and its final shape.
+  Fusion's memory peaked at 26.9 GB.
+- Non-ASCII file names are written correctly (checked on disk).
+- Longest path under `fusion-timeline`: 149 characters.
+- **Second run:** 1 s, all six skipped, no file written.
+
+## 5. Convert: passed after a Windows fix
+
+- **First run:** 84 min 49 s. Every design's `checks` held `session_error: OSError: [WinError 10093]
+  Either the application has not called WSAStartup, or WSAStartup failed`. The translator's step
+  check keeps one headless SolidCraft session open and waited for its answers with `select()` on the
+  session's stdout pipe; Windows' `select()` accepts sockets only. Each check fell back to building
+  the script from nothing with `solidcraft-cli eval`. Fixed: on Windows a thread reads the pipe into a
+  queue; macOS keeps `select()`.
+- **After the fix:** 4 min 52 s, same grades as the first run, no session errors. No `timeout`, no
+  encoding error, no path error.
+- **Incremental runs:** a second run with nothing changed took 0.2 s and marked all six
+  `(unchanged)`; after touching one design's `.timeline.json` only that design was rebuilt (5.5 s).
+  File times work on Windows.
+
+| Design | Grade | Notes |
+|---|---|---|
+| A | (none) | built 0 bodies (a loft needs a state) |
+| B | exact | 12/12 steps |
+| C | volume-mismatch | +27.8 %, 3/9 steps |
+| D | volume-mismatch | +12.4 % (see open problems) |
+| E | volume-mismatch | the rebuilt volume is 740 times Fusion's |
+| F | volume-mismatch | −22.2 %, 262/512 steps |
+
+The translator asked for 183 states in 4 designs.
+
+## 6. Night loop: passed after fixes
+
+- `next_pass.py` before the loop: 137 new states in 4 designs (A 9, C 6, E 17, F 105).
+- Fusion idle with one small design open: 4.0 GB private bytes (2.0 GB working set).
+- **Launcher, first start:** "Error Launching Streamed Application: Configuration file
+  `...\webdeploy\production\<version>\FusionLauncher.exe.ini` is missing or incomplete". There are
+  two `FusionLauncher.exe` under `webdeploy\production`: one in the version folder without an `.ini`,
+  one in the streamer folder with `FusionLauncher.exe.ini` (the Start menu target). Both had the same
+  date; the loop took the wrong one. Fixed: only a launcher with its `.ini` counts. After the fix the
+  loop found and started Fusion by itself; `FUSION_LAUNCHER` was not needed.
+- **Add-in:** Fusion started, but the loop waited in vain for `_nightrun_alive.txt`: the add-in's
+  manifest said `"supportedOS": "mac"`, so Fusion for Windows did not load it. Fixed
+  (`windows|mac`). After that the add-in took each request within seconds.
+- **Process:** found as `Fusion360.exe`; `FUSION_PROCESS` was not needed.
+- **Quitting:** `taskkill` without `/F` closed Fusion within 30 s every time, no question on screen,
+  never forced.
+- **First loop, `--mem-cap 16 --jobs 2`:**
+  - pass 1: 3 rounds, 2 restarts (`mem_stop` 18.8 and 16.4 GB; Fusion at most about 21 GB),
+    `finished: nothing left to extract`, then the loop translated (6 min) and ran `next_pass.py` by
+    itself; designs unchanged since the last translation were marked `(unchanged)`. `next_pass.py`:
+    71 new states in design F.
+  - pass 2: design F reached 22.1 GB after 10 min and 29.1 GB after 20 min without writing a state;
+    `over the hard cap of 28.0 GB: ending Fusion from outside`, twice, then `two rounds without
+    progress. Stopping`. (See open problems: the cap was too low for this design.)
+- **Second loop, `--mem-cap 30 --jobs 2`:** 1 round of 84 min (two visits of design F, at most
+  24.8 GB), `finished: nothing left to extract`, translation 8 min, `next_pass.py`: all 150 states
+  asked for already on disk, `done: the translator needs nothing more from Fusion`.
+- **Without an inventory:** with `inventory.json` and `_state_wanted.json` moved aside, the loop
+  printed `no inventory (...) and no wanted list: run InventoryHub first`, exited 1 and did not start
+  Fusion. With only `inventory.json` moved aside (as the plan says) it does not refuse; see open
+  problems.
+
+Grades, first conversion against the loop's last translation:
+
+| Design | First conversion | After the loop |
+|---|---|---|
+| A | (none), 0 bodies | exact-with-frozen-steps (6 frozen) |
+| B | exact | exact |
+| C | volume-mismatch, +27.8 % | volume-mismatch, +45.1 % |
+| D | volume-mismatch, +12.4 % | volume-mismatch, +12.4 % |
+| E | volume-mismatch | exact-with-frozen-steps (8 frozen) |
+| F | volume-mismatch, −22.2 % | volume-mismatch, −16.8 %, 263/512 steps, 36 frozen |
+
+3 of 6 match Fusion after the loop (1 before).
+
+## Comparison with the macOS run
+
+Compared design by design with the macOS run of the same translator (main f4f6895, `--all --verify
+--jobs 4`). All six sampled designs have the same grade, the same steps total / translated / frozen
+(one exception below) and the same volume drift to 3 or 4 significant digits.
+
+The exception is design F: 263 steps translated on Windows, 262 on macOS. Exactly 7 offset-faces
+steps differ. On macOS they are untranslated ("no face geometry captured"); on Windows 6 of them fail
+in SolidCraft and 1 diverges, so the grade and the drift do not change. The cause is
+`INPUT_BUDGET_S` in ExtractTimeline: the faces a step works on are read before the step only during
+the first 30 minutes of a design visit. The Windows machine got further in that time than the Mac.
+The extraction therefore depends on the machine's speed (see open problem 9).
+
+## Open problems (described, not fixed: they concern macOS too)
+
+1. **Memory cap and big assemblies.** One visit of design F needs more memory than `--mem-cap 16`'s
+   hard cap of 28 GB; the extractor's own cap acts only after a visit, and the loop reads Fusion's
+   memory every 10 minutes (22.1 GB, then 29.1 GB). Plan section 6 suggests idle memory + 3 GB as the
+   cap; on a hub with big assemblies that makes the loop kill Fusion in the middle of a visit until it
+   stops for lack of progress. The restart test needs a cap that small designs exceed, not one below
+   what the biggest design needs for one visit.
+2. **The no-inventory check in plan section 6.** `nightloop.py` refuses only when there is no
+   inventory *and* no `_state_wanted.json`. After `next_pass.py` has written one, renaming
+   `inventory.json` alone does not make it refuse: it started Fusion. The plan's step should move both
+   aside (or the refusal condition should change).
+3. **Two loops at once.** Nothing stops a second `nightloop.py` from starting while one runs (it
+   happened once by accident during the test; it was stopped before it touched any file). Both
+   would remove and write the same request files.
+4. **Design D (geometry-only) imports 12.4 % too big.** Both STEP files of it, the backup's and the
+   extractor's final state, import into SolidCraft at 1874.965 mm³ against Fusion's 1668.387 mm³
+   (area 2249 against 2281 mm²). The two Fusion exports agree, so the difference is in how SolidCraft
+   reads this body; it should show on macOS too.
+5. **Design C gets worse with more states** (+27.8 % before the loop, +45.1 % after, 6 frozen steps
+   instead of 3).
+6. **Run times in Fusion are longer than on macOS:** inventory 27 min 43 s (about 10 min), first
+   backup 48 min 15 s (about 30 min).
+7. **Encoding outside the loop.** The loop now makes its child processes write UTF-8. Running the
+   translator by hand with its output redirected to a file (`> log.txt`) on a Windows Python without
+   UTF-8 mode would still fail on a design name outside cp1252 (none in this hub).
+8. Cosmetic: paths in messages mix separators (`C:\Users\<user>/cad/fusion-inventory`,
+   `C:\Users\<user>/cad/work\_nightloop-translate-1.log`); they work.
+9. **The extraction depends on the machine's speed.** ExtractTimeline stops reading the inputs a
+   step works on (the faces before the step) once a design visit has run for `INPUT_BUDGET_S`
+   (30 min). Steps past that point have no input faces, and a faster machine gets further. Design F
+   differs between the platforms for this reason, and 8 more of its steps lack their faces on both.

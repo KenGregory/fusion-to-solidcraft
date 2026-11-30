@@ -1803,6 +1803,14 @@ class Session(object):
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      cwd=os.path.dirname(cli) or None)
         self.buf, self.rid = b"", 0
+        # Windows' select() takes sockets only: on a pipe it fails with "OSError: [WinError 10093]
+        # Either the application has not called WSAStartup", so every check fell back to `eval`.
+        # There a thread reads the pipe into a queue and rpc() waits on the queue instead.
+        self.chunks = None
+        if os.name == "nt":
+            import queue
+            self.chunks = queue.Queue()
+            threading.Thread(target=self._pump, daemon=True).start()
         self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                 "clientInfo": {"name": "crosslink-translator", "version": "1"}})
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode() + b"\n")
@@ -1822,8 +1830,32 @@ class Session(object):
         except Exception:
             pass
 
-    def rpc(self, method, params, timeout=None):
+    def _pump(self):
+        """Windows only: move the session's output into self.chunks; b"" when it ends."""
+        fd = self.proc.stdout.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 1 << 20)
+            except OSError:
+                chunk = b""
+            self.chunks.put(chunk)
+            if not chunk:
+                return
+
+    def _read(self, fd, left):
+        """The next output of the session, waiting at most `left` seconds. -> bytes (b"" at its end)"""
+        if self.chunks is not None:
+            import queue
+            try:
+                return self.chunks.get(timeout=left)
+            except queue.Empty:
+                raise TimeoutError("timeout")
         import select
+        if not select.select([fd], [], [], left)[0]:
+            raise TimeoutError("timeout")
+        return os.read(fd, 1 << 20)
+
+    def rpc(self, method, params, timeout=None):
         import time
         timeout = timeout or LOCKSTEP_TIMEOUT_S   # read at call time: --verify-timeout changes it
         self.rid += 1
@@ -1840,9 +1872,9 @@ class Session(object):
                 if msg.get("id") == self.rid:
                     return msg
             left = end - time.time()
-            if left <= 0 or not select.select([fd], [], [], left)[0]:
+            if left <= 0:
                 raise TimeoutError("timeout")
-            chunk = os.read(fd, 1 << 20)
+            chunk = self._read(fd, left)
             if not chunk:
                 raise RuntimeError("the SolidCraft session ended")
             self.buf += chunk

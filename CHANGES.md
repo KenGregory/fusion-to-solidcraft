@@ -36,6 +36,9 @@ real hub of 215 designs. Code comments marked `Crosslink <date>` belong to these
   exporting anything, keep the files of deleted designs (`gone_from_hub`), write under a temporary name, keep the
   last good export when one fails (`last_error`), keep stable `(2)` names for duplicates, and append to
   `backup-log.txt`.
+- Every hub listing call is retried with exponential backoff (7 tries, about 30 s); one that keeps failing stops
+  the run with the folder named instead of a traceback, and a design or project is never skipped silently (it would
+  be marked `gone_from_hub`).
 
 ## ExtractTimeline (the JSON `SCHEMA`, 16 upstream, 26 now)
 

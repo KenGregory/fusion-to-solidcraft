@@ -101,18 +101,59 @@ def measure(design):
     }
 
 
-def collect(folder, rel_parts, found):
-    """Depth-first walk of a DataFolder, collecting every Fusion design."""
-    for i in range(folder.dataFiles.count):
-        f = folder.dataFiles.item(i)
+class ListingError(Exception):
+    """A hub listing call that kept failing after every retry."""
+
+
+# Listing the hub asks Fusion's cloud data service, which now and then fails a single call
+# ("RuntimeError: 2 : InternalValidationError : status.isOk() && files" from DataFiles.item, seen on
+# Windows on a hub InventoryHub had just listed without an error). Each listing call is retried with
+# exponential backoff: waits of 0.5, 1, 2, 4, 8 and 16 s, about 30 s in all, before giving up.
+LIST_TRIES = 7
+LIST_FIRST_WAIT_S = 0.5
+
+
+def _pause(seconds):
+    """Wait without freezing Fusion: its data service needs the event loop to make progress."""
+    end = time.time() + seconds
+    while time.time() < end:
+        adsk.doEvents()
+        time.sleep(0.05)
+
+
+def listed(what, call):
+    """Return call(), retrying with exponential backoff; raise ListingError naming `what` if every
+    try fails. `call` must fetch the collection afresh each time (folder.dataFiles.item(i), not a
+    collection held from before), so a retry does not reuse a stale one."""
+    wait = LIST_FIRST_WAIT_S
+    for attempt in range(1, LIST_TRIES + 1):
         try:
-            if f.fileExtension == "f3d":
-                found.append((f, list(rel_parts)))
-        except Exception:
-            pass
-    for i in range(folder.dataFolders.count):
-        sub = folder.dataFolders.item(i)
-        collect(sub, rel_parts + [safe(sub.name)], found)
+            return call()
+        except Exception as e:
+            if attempt == LIST_TRIES:
+                raise ListingError("{}: failed {} times, last error: {}".format(what, LIST_TRIES, e))
+            _pause(wait)
+            wait *= 2
+
+
+def collect(folder, rel_parts, found):
+    """Depth-first walk of a DataFolder, collecting every Fusion design.
+
+    A listing call that keeps failing stops the run (ListingError) instead of skipping: a design left
+    out of the walk would be marked gone_from_hub in the manifest although it is still there."""
+    where = "/".join(rel_parts)
+    n_files = listed(where + ": counting files", lambda: folder.dataFiles.count)
+    for i in range(n_files):
+        f = listed("{}: file {} of {}".format(where, i + 1, n_files), lambda: folder.dataFiles.item(i))
+        if listed("{}: file {} of {}: its type".format(where, i + 1, n_files),
+                  lambda: f.fileExtension) == "f3d":
+            found.append((f, list(rel_parts)))
+    n_subs = listed(where + ": counting folders", lambda: folder.dataFolders.count)
+    for i in range(n_subs):
+        sub = listed("{}: folder {} of {}".format(where, i + 1, n_subs), lambda: folder.dataFolders.item(i))
+        name = listed("{}: folder {} of {}: its name".format(where, i + 1, n_subs), lambda: sub.name)
+        collect(sub, rel_parts + [safe(name)], found)
+    adsk.doEvents()
 
 
 def wanted_exts():
@@ -248,24 +289,32 @@ def run(context):
             return
 
         designs = []  # (dataFile, [path parts])
-        for hub in hubs:
-            if len(hubs) > 1:
-                # Only switch when there is something to switch to; the setter is not writable
-                # on every build, and the single-hub case is already active.
-                try:
-                    app.data.activeHub = hub
-                except Exception:
-                    pass
-            adsk.doEvents()
-            hub_name = safe(hub.name)
-            projects = app.data.dataProjects
-            for p in range(projects.count):
-                proj = projects.item(p)
-                try:
-                    root = proj.rootFolder
-                except Exception:
-                    continue
-                collect(root, [hub_name, safe(proj.name)], designs)
+        try:
+            for hub in hubs:
+                if len(hubs) > 1:
+                    # Only switch when there is something to switch to; the setter is not writable
+                    # on every build, and the single-hub case is already active.
+                    try:
+                        app.data.activeHub = hub
+                    except Exception:
+                        pass
+                adsk.doEvents()
+                hub_name = safe(listed("hub name", lambda: hub.name))
+                n_proj = listed(hub_name + ": counting projects", lambda: app.data.dataProjects.count)
+                for p in range(n_proj):
+                    what = "{}: project {} of {}".format(hub_name, p + 1, n_proj)
+                    proj = listed(what, lambda: app.data.dataProjects.item(p))
+                    proj_name = safe(listed(what + ": its name", lambda: proj.name))
+                    root = listed(hub_name + "/" + proj_name + ": its root folder", lambda: proj.rootFolder)
+                    collect(root, [hub_name, proj_name], designs)
+        except ListingError as e:
+            # Nothing has been written yet: stop before the manifest could mark a design gone.
+            ui.messageBox(
+                "Listing your hub failed, so nothing was exported and the manifest is unchanged.\n\n"
+                "{}\n\nCheck that Fusion is online and the Data Panel shows your projects, then run "
+                "this again.".format(e)
+            )
+            return
 
         if not designs:
             ui.messageBox("No Fusion designs found in your hub.")
