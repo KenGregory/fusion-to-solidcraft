@@ -41,19 +41,19 @@ import glob, json, os, subprocess, sys, time
 
 WINDOWS = os.name == "nt"
 
-WORK = os.path.expanduser("~/cad/work")
-OUT = os.path.expanduser("~/cad/fusion-timeline")
+WORK = os.path.normpath(os.path.expanduser("~/cad/work"))
+OUT = os.path.normpath(os.path.expanduser("~/cad/fusion-timeline"))
 REQUEST, DONE, ALIVE = (os.path.join(WORK, n) for n in ("_run_request.json", "_run_done.json", "_nightrun_alive.txt"))
 WANTED = os.path.join(WORK, "_state_wanted.json")
 SELECT_LIST = os.path.join(WORK, "_reextract.txt")
-INVENTORY = os.path.expanduser("~/cad/fusion-inventory/inventory.json")
+INVENTORY = os.path.normpath(os.path.expanduser("~/cad/fusion-inventory/inventory.json"))
 APP = "Autodesk Fusion"                                             # macOS application name
 WIN_PROCESS = os.environ.get("FUSION_PROCESS", "Fusion360.exe")     # Windows process name
 MAX_ROUNDS = 120         # 26 Nov: big assemblies need about 100 states per round (30 rounds would end a pass of 2,800 states early); the no-progress check ends a stuck loop
 HARD_CAP_GB = 70.0        # if the script's own guard (40 GB) should fail: end Fusion from outside
 LOG = os.path.join(WORK, "_nightloop.log")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REBUILD = os.path.expanduser("~/cad/fusion-rebuild")
+REBUILD = os.path.normpath(os.path.expanduser("~/cad/fusion-rebuild"))
 SETTINGS = {}             # passed to ExtractTimeline through the add-in (see --mem-cap)
 
 
