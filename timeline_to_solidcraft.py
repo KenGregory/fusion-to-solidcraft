@@ -2189,6 +2189,22 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
     return True
 
 
+def _created_component_ids(cli, cmds):
+    """The ids SolidCraft gives the components the script creates. -> {name: id}; a name
+    created twice is left out (its id would be a guess)."""
+    # --allow-errors: a frozen step's leftover feature may fail in the replay (as in lockstep)
+    res, err = _cli_json(cli, ["run", "--results", "--allow-errors"], cmds)
+    if err or not isinstance(res, list) or len(res) != len(cmds):
+        return {}
+    ids, seen = {}, collections.Counter()
+    for c, r in zip(cmds, res):
+        if c.get("command") == "component.create" and isinstance(r, dict) and r.get("component") is not None:
+            name = (c.get("params") or {}).get("name")
+            seen[name] += 1
+            ids[name] = r["component"]
+    return {n: i for n, i in ids.items() if seen[n] == 1}
+
+
 def finish_structure(cmds, ctx, cli):
     """Crosslink 2026-11-15 (evening): give the finished rebuild Fusion's structure.
 
@@ -2232,7 +2248,7 @@ def finish_structure(cmds, ctx, cli):
         if not by_comp:
             break
         mark = len(cmds)
-        for comp in sorted(by_comp):
+        for comp in sorted(by_comp, key=str):
             cmds.append({"command": "component.move_bodies",
                          "params": {"bodies": by_comp[comp], "component": comp}})
         now, err = lockstep(cli, cmds)
@@ -2247,6 +2263,17 @@ def finish_structure(cmds, ctx, cli):
         del cmds[mark:]
         report["move_error"] = err
         bad = set(re.findall(r"`([^`]+)`", err.split("component.move_bodies", 1)[-1]))
+        # Crosslink 2026-11-30: an imported state can bring a component of the same name as one
+        # the script made ("ambiguous component ...; use a numeric component ID"). The script's
+        # own component.create answers with its id, which the replay gives it again: move into
+        # that id instead of leaving the component out.
+        if "ambiguous component" in err and any(isinstance(c, str) and c in bad for c in by_comp):
+            ids = _created_component_ids(cli, cmds)
+            swapped = {c: ids[c] for c in by_comp if isinstance(c, str) and c in bad and c in ids}
+            if swapped:
+                by_comp = {swapped.get(c, c): v for c, v in by_comp.items()}
+                report["components_by_id"] = len(swapped)
+                continue
         hit = [c for c in by_comp if c in bad]
         if not hit:
             break
