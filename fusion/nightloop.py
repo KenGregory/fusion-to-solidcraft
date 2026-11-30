@@ -29,8 +29,9 @@ end; if designs are still open (the script stops itself when Fusion's memory pas
 quit Fusion, start it again, ask again. It ends when nothing is left, when a round made no
 progress, or after MAX_ROUNDS. ExtractTimeline only reads designs; nothing is saved in Fusion.
 
-macOS and Windows. On Windows Fusion is started with its launcher from the newest folder under
-%LOCALAPPDATA%\Autodesk\webdeploy\production (set FUSION_LAUNCHER to a path to use another one), and
+macOS and Windows. On Windows Fusion is started with the FusionLauncher.exe under
+%LOCALAPPDATA%\Autodesk\webdeploy\production that has its FusionLauncher.exe.ini beside it, the one
+the Start menu uses (set FUSION_LAUNCHER to a path to use another one), and
 the process is found by its name, Fusion360.exe (FUSION_PROCESS to change it).
 """
 import glob, json, os, subprocess, sys, time
@@ -122,11 +123,18 @@ def win_launcher():
     if exe and os.path.exists(exe):
         return exe
     base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Autodesk", "webdeploy", "production")
-    for name in ("FusionLauncher.exe", WIN_PROCESS):
-        hits = sorted(glob.glob(os.path.join(base, "*", name)), key=os.path.getmtime, reverse=True)
-        if hits:
-            return hits[0]
-    return None
+    # 30 Nov (Windows test): webdeploy has a FusionLauncher.exe in the version folder too, next to
+    # Fusion360.exe and without FusionLauncher.exe.ini; started, it only shows "Configuration file
+    # ...FusionLauncher.exe.ini is missing or incomplete". The launcher the Start menu uses sits in
+    # its own folder with that .ini (whose `cmd` names the current Fusion360.exe), so only a launcher
+    # with its .ini counts, the newest .ini first.
+    inis = sorted(glob.glob(os.path.join(base, "*", "FusionLauncher.exe.ini")), key=os.path.getmtime, reverse=True)
+    for ini in inis:
+        exe = ini[:-len(".ini")]
+        if os.path.exists(exe):
+            return exe
+    hits = sorted(glob.glob(os.path.join(base, "*", WIN_PROCESS)), key=os.path.getmtime, reverse=True)
+    return hits[0] if hits else None
 
 
 def launch():
