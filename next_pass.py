@@ -6,7 +6,8 @@ the steps whose state in Fusion would help: steps the translator could not repro
 those states are often on disk already (an earlier pass wrote them, but the translator still could
 not pair them), and fetching them again would change nothing. This script:
 
-  1. keeps only the designs with at least one state that is not on disk yet,
+  1. keeps only the designs with at least one state that is not on disk yet, or with before-step
+     inputs left for another visit (`inputs_pending`, ExtractTimeline schema 27),
   2. writes `_state_wanted.json` for those designs: the new steps plus every state already on disk,
   3. writes `_reextract.txt` with the same designs, one hub path per line (ExtractTimeline's
      SELECT = "list"),
@@ -24,8 +25,29 @@ import os
 import shutil
 import sys
 import time
+import unicodedata
 
 HOME = os.path.expanduser("~")
+
+
+def pending_inputs(timelines, skip):
+    """(key, doc) of every timeline with before-step inputs left for another visit."""
+    for root, _dirs, files in os.walk(timelines):
+        for f in files:
+            if not f.endswith(".timeline.json"):
+                continue
+            path = os.path.join(root, f)
+            key = os.path.relpath(path, timelines)[: -len(".timeline.json")].replace(os.sep, "/")
+            # macOS may hand back decomposed umlauts; the wanted list's keys are composed
+            if unicodedata.normalize("NFC", key) in {unicodedata.normalize("NFC", k) for k in skip}:
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if doc.get("inputs_pending"):
+                yield key, doc
 
 
 def main():
@@ -55,8 +77,13 @@ def main():
         have = {s.get("index") for s in doc.get("timeline") or [] if s.get("state_step")}
         new = sorted(set(int(i) for i in steps) - have)
         already += len(set(int(i) for i in steps) & have)
-        if new:
-            plan[key] = {"new": new, "list": sorted(have | set(int(i) for i in steps))}
+        if new or doc.get("inputs_pending"):
+            plan[key] = {"new": new, "list": sorted(have | set(int(i) for i in steps)),
+                         "inputs": doc.get("inputs_pending") or 0}
+    # designs the translator asked nothing of whose inputs are not all read yet
+    for key, doc in pending_inputs(a.timelines, set(asked) | set(missing_files)):
+        have = sorted(s.get("index") for s in doc.get("timeline") or [] if s.get("state_step"))
+        plan[key] = {"new": [], "list": have, "inputs": doc["inputs_pending"]}
 
     print("translator asked for {} states in {} designs".format(
         sum(len(v) for v in asked.values()), len(asked)))
@@ -66,11 +93,17 @@ def main():
     if not plan:
         print("nothing new to fetch from Fusion: no further pass needed.")
         return 0
-    rounds = max(-(-len(v["new"]) // a.per_visit) for v in plan.values())
+    rounds = max(max(1, -(-len(v["new"]) // a.per_visit)) for v in plan.values())
     print("next pass: {} new states in {} designs (about {} visit(s) of the biggest design)".format(
         sum(len(v["new"]) for v in plan.values()), len(plan), rounds))
+    inputs = sum(v["inputs"] for v in plan.values())
+    if inputs:
+        print("  and before-step inputs still to read for {} steps".format(inputs))
     for key, v in plan.items():
-        print("  {:4d} new, from step {:<5d} {}".format(len(v["new"]), v["new"][0], key))
+        if v["new"]:
+            print("  {:4d} new, from step {:<5d} {}".format(len(v["new"]), v["new"][0], key))
+        else:
+            print("     inputs for {} steps     {}".format(v["inputs"], key))
     if a.dry_run:
         return 0
 

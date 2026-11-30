@@ -201,9 +201,10 @@ def open_designs():
                 if isinstance(r.get("state_step"), dict)
                 and (r["state_step"].get("frozen") or (r["state_step"].get("file") and not r["state_step"].get("error")))}
         missing = set(int(i) for i in wanted.get(key) or []) - have
-        if d.get("states_pending") or missing:
+        # 30 Nov: before-step inputs left for the next visit count as work too
+        if d.get("states_pending") or missing or d.get("inputs_pending"):
             left += 1
-            pending += d.get("states_pending") or len(missing)
+            pending += d.get("states_pending") or len(missing) or d.get("inputs_pending")
     return left, pending
 
 
