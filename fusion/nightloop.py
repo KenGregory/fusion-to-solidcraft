@@ -160,6 +160,18 @@ def end(p, force=False):
         run(["kill", "-KILL" if force else "-TERM", str(p)])
 
 
+def end_helpers():
+    """End Fusion's IPMClient.exe left behind once no Fusion runs (Windows).
+
+    2 Dec: an IPMClient.exe whose Fusion had been ended kept running and grew to 22 GB in RAM
+    (91 GB private) overnight, until only 3 GB of 64 were free. It belongs to the Fusion that
+    started it, and a new Fusion starts its own. Only called when no Fusion is running."""
+    if WINDOWS and pid() is None:
+        r = run(["taskkill", "/F", "/IM", "IPMClient.exe"])
+        if r.returncode == 0:
+            say("ended IPMClient.exe left behind by the last Fusion")
+
+
 def _json(path, default):
     try:
         with open(path, encoding="utf-8") as fh:
@@ -227,6 +239,7 @@ def start_fusion():
         # 18 Nov: a killed Fusion was still listed for a moment, so nothing got started. Look
         # again on every pass and start it whenever no Fusion is there (again after 5 minutes).
         if p is None and time.time() - opened > 300:
+            end_helpers()
             say("starting Fusion")
             launch()
             opened = time.time()
@@ -249,6 +262,7 @@ def quit_fusion():
             end(p, force=(how == "kill" or WINDOWS))
         for _ in range(wait // 5):
             if pid() is None:
+                end_helpers()
                 time.sleep(20)                # let the system take the memory back
                 return
             time.sleep(5)
