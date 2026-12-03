@@ -239,9 +239,13 @@ the other, with the same or nearly the same drift.
   - The translator: macOS translated J again on the current main and got its old result
     (56 frozen steps, all 2,400 bodies at step 1).
 
-  So the difference comes from Fusion's STEP export on Windows. Two possible fixes, not made yet:
-  let the lockstep pairing accept one body short when SolidCraft rejected that body on import, or
-  have SolidCraft import such a shell (report to SolidCraft).
+  So the difference comes from Fusion's STEP export on Windows. The translator now takes a frozen
+  state whose only gap is bodies SolidCraft says it left out, and leaves those bodies out of later
+  comparisons (`bodies_lost_on_import`). Translated again with that change, J gives 139/82/57 with
+  all 120 lockstep checks passing and drift 0.0042 (the missing strip is about 0.002 of it). It is
+  graded partial but matching, not exact: a rebuild short of a body is not the design as Fusion
+  has it (`fidelity_capped`). Using the macOS state file for that step, or a SolidCraft that
+  imports such a shell, would close the rest of the gap.
 
 ### Memory on Windows
 
