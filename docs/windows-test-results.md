@@ -213,7 +213,7 @@ the hub prefix, NFC-normalised.
 | G | volume mismatch (0.566) | exact with frozen steps (7.2e-07) | The rolled-back-marker fix, which the macOS reference predates. Expected. |
 | H | exact with frozen steps, 491/289/202 (0.0184) | volume mismatch, 491/289/145 (0.0368) | Missing states (see below). |
 | I | exact with frozen steps, 11/9/2 | volume mismatch, 11/7/3 (0.0091) | `solidcraft-cli` 0.41.0 crashes at one fillet with "thread 'main' has overflowed its stack", every time. |
-| J | exact with frozen steps, 139/83/56 (0.0022) | volume mismatch, 139/107/0 (0.242) | Not found yet (see below). |
+| J | exact with frozen steps, 139/83/56 (0.0022) | volume mismatch, 139/107/0 (0.242) | Fusion's Windows STEP export of one linked body is not a closed solid; SolidCraft drops it (see below). |
 
 Five more designs have the same grade but one step counted as translated on one side and frozen on
 the other, with the same or nearly the same drift.
@@ -226,9 +226,22 @@ the other, with the same or nearly the same drift.
 - **I:** the crash is in SolidCraft, not in this repository. It is likely the main thread's smaller
   stack on Windows (1 MB by default, against 8 MB on macOS).
 - **J:** the extraction is complete: schema 27, nothing pending, 97 state files, 137 steps with a
-  frozen state. Yet the translator freezes none of its steps. Instead it translates 107 and diverges
-  from step 3 on. The result is the same when J is translated again on its own. Comparing it step
-  by step with the macOS report is the next step.
+  frozen state. Yet the translator freezes none of its steps; it translates 107 and diverges from
+  step 3 on. The cause is the frozen state of step 1, a linked assembly with 2,400 bodies: SolidCraft
+  imports 2,399 of them on Windows, so the lockstep pairing fails there and no later state is used.
+  The missing body is a thin contact strip. In the STEP file Fusion wrote on Windows, its shell is
+  not manifold: 68 edges are each used by four oriented edges instead of two (in a closed shell
+  every edge is used exactly twice). The macOS file of the same body has 68 more edges and is
+  closed, and the two files' data differ. Ruled out:
+  - Fusion version: 2706.1.17 on both machines.
+  - The linked document: one version only, unchanged since 2021.
+  - Line endings: the file converted to LF gives the same result.
+  - The translator: macOS translated J again on the current main and got its old result
+    (56 frozen steps, all 2,400 bodies at step 1).
+
+  So the difference comes from Fusion's STEP export on Windows. Two possible fixes, not made yet:
+  let the lockstep pairing accept one body short when SolidCraft rejected that body on import, or
+  have SolidCraft import such a shell (report to SolidCraft).
 
 ### Memory on Windows
 
