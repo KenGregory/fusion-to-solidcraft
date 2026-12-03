@@ -11,9 +11,16 @@ Based on [acbrazzl/fusion-to-solidcraft](https://github.com/acbrazzl/fusion-to-s
 This version adds an inventory, frozen states, mesh bases, unattended extraction and a step-by-step
 check; every change against upstream is listed in [`CHANGES.md`](CHANGES.md).
 
-**Status: works on a real hub of 215 designs, still changes often.** The JSON shape (`SCHEMA` in
-`ExtractTimeline.py`) can change between versions; a newer schema reads again only the designs its
-change concerns (for example only the mesh-base designs for schema 26).
+**Status: version 1.0, run end to end on a real hub of 215 designs, on macOS and on Windows.** On
+that hub 176 of 215 designs match Fusion, 126 of them with their history. The JSON shape (`SCHEMA`
+in `ExtractTimeline.py`) can change between versions; a newer schema reads again only the designs
+its change concerns (for example only the mesh-base designs for schema 26).
+
+**Let an AI agent drive it.** On a library this toolkit has never seen, the best way is to let a
+capable coding agent run the steps below, read the results and fix what your designs need:
+[`AGENTS.md`](AGENTS.md) is written for it. Your library will use Fusion features this one never
+did; if your agent teaches the translator one, [`CONTRIBUTING.md`](CONTRIBUTING.md) says how to send
+it back, so the next person gets it too.
 
 ## The steps at a glance
 
@@ -344,15 +351,21 @@ SolidCraft changes.
 
 ## Platforms
 
-Developed and run on macOS (Apple silicon) with Fusion and SolidCraft 0.41.0. Windows support
-(installer, memory guard, night loop, CLI lookup) is written and being tested; see
-[`docs/windows-test.md`](docs/windows-test.md).
+Developed and run on macOS (Apple silicon) with Fusion and SolidCraft 0.41.0. Tested on Windows
+with the same versions: every step, then the full night loop over all 215 designs (30 November to
+3 December 2026); 211 of 215 designs got the same grade as on macOS, and the four differences are
+explained in [`docs/windows-test-results.md`](docs/windows-test-results.md).
 
 ## Design data stays out of this repository
 
 `.gitignore` excludes geometry (`*.f3d`, `*.step`, `*.stl`, …), every JSON/HTML/CSV output of the
 pipeline, renders, and the default output folders. Keep it that way in forks: an extracted timeline
 contains the full design.
+
+## Contributing
+
+New Fusion features in the translator are the most useful contribution: see
+[`CONTRIBUTING.md`](CONTRIBUTING.md). Agents running a migration: [`AGENTS.md`](AGENTS.md).
 
 ## License
 
