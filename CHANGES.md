@@ -110,6 +110,17 @@ Which designs are read:
   refused body no longer stops every later state from being used. Such a design is graded at best
   `partial-but-matching` (`fidelity_capped`): it is short of those bodies.
 
+## Documentation
+
+- **README** rewritten as a step-by-step guide (install, steps 0 to 5 with their settings and outputs, grades,
+  troubleshooting).
+- **`AGENTS.md`** (and `CLAUDE.md` pointing to it): how an AI agent drives a migration, what the person does, where
+  the agent stops and asks, how to read the result and improve it round by round.
+- **`CONTRIBUTING.md`**: how to add a Fusion feature to the translator, prove it with a golden case and a before/after
+  comparison, and send it back without design data.
+- **`docs/windows-test.md`, `docs/windows-test-results.md`**: the Windows test plan and its results, including the
+  full night loop over 215 designs.
+
 ## Known SolidCraft import limits seen along the way
 
 All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream with minimal cases.
