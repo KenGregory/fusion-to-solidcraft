@@ -104,6 +104,11 @@ Which designs are read:
 - A design saved with its timeline marker rolled back is rebuilt with SolidCraft's marker at the same place
   (`timeline.roll_to`): the steps after it stay in the history, and the result is the state Fusion shows. The
   extractor records the marker (`marker_position`); for older timelines it is found from the final bodies.
+- A frozen state is still taken when SolidCraft leaves bodies out of the file and says so ("solid '…': not
+  imported" or "left out"), as long as those are the only bodies without a partner. They are noted
+  (`lost_on_import` per step, `bodies_lost_on_import` per design) and left out of every later comparison, so one
+  refused body no longer stops every later state from being used. Such a design is graded at best
+  `partial-but-matching` (`fidelity_capped`): it is short of those bodies.
 
 ## Known SolidCraft import limits seen along the way
 
@@ -112,5 +117,6 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   "the solid's only face … outer loop runs clockwise in (u, v)").
 - Some solids come in as surfaces with volume 0 ("pcurves failed … off the spline's knot range on a rational net").
 - One solid came in 12 % too large with no warning.
+- A solid whose shell is not closed (edges used by four faces) is not imported ("edge loop … is not connected").
 - Very large files are refused ("STEP file has more than 20000000 parameters").
 - `solid.scale` with unequal factors about a point on an imported body can leave a body of volume 0.

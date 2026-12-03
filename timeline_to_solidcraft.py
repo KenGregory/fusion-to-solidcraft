@@ -2067,6 +2067,48 @@ def _sig(b):
             tuple(round(v, 5) for c in (b.get("bbox_mm") or []) for v in c))
 
 
+# 3 Dec: a body SolidCraft refuses to import from Fusion's state file. In one assembly Fusion's
+# STEP export of a thin contact strip had a shell that is not closed (68 edges each used by four
+# faces); SolidCraft left it out ("solid 'Body1': not imported: ... edge loop ... is not
+# connected"), 2,399 of 2,400 bodies came in, and since no state could pair up after that, every
+# later frozen state was refused too. Such a body is now written down when its state is taken
+# and left out of every later comparison: the rest of Fusion's state is still used.
+# Thread id -> [(Fusion body name, _sig)] of the bodies lost that way.
+import_lost = {}
+_IMPORT_LOSS = re.compile(r"^solid '(.*)': (?:not imported|left out):")
+
+
+def _import_losses(cli, cmds):
+    """Names of the solids SolidCraft leaves out when it inserts these files. -> set or None"""
+    res, err = _cli_json(cli, ["run", "--results", "--allow-errors"], cmds)
+    if err or not isinstance(res, list):
+        return None
+    lost = set()
+    for r in res:
+        if not isinstance(r, dict):
+            continue
+        for w in r.get("warnings") or []:
+            m = _IMPORT_LOSS.match(w if isinstance(w, str) else "")
+            if m:
+                lost.add(m.group(1))
+    return lost
+
+
+def _without_lost(bodies):
+    """Fusion's bodies less those SolidCraft could not import earlier (one per entry)."""
+    lost = list(import_lost.get(threading.get_ident()) or [])
+    if not lost or not isinstance(bodies, list):
+        return bodies
+    out = []
+    for b in bodies:
+        key = (b.get("name"), _sig(b))
+        if key in lost:
+            lost.remove(key)
+        else:
+            out.append(b)
+    return out
+
+
 def use_frozen_state(step, cmds, mark, ctx, cli, rec):
     """Crosslink 2026-11-15 (evening, schema 22): take a step's result from Fusion.
 
@@ -2083,7 +2125,7 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
         # Fusion says the step changed no solid body (a sketch, a position, a face moved by
         # nothing): there is no state to take over. If the rebuild still pairs with Fusion's
         # bodies, the step is left out and counted with the frozen ones.
-        solid = [b for b in after if b.get("solid") is not False]
+        solid = _without_lost([b for b in after if b.get("solid") is not False])
         names0, ok0, groups0 = match_bodies(solid, ctx["built"])
         if ok0:
             rec.update(status="frozen", frozen_because=rec.pop("reason", None), frozen_file=None,
@@ -2095,7 +2137,7 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
     path = os.path.join(ctx.get("src_dir") or "", st["file"])
     if not os.path.exists(path):
         return False
-    after = [b for b in after if b.get("solid") is not False]
+    after = _without_lost([b for b in after if b.get("solid") is not False])
     before = ctx.get("fusion_bodies") or []
     names, groups = ctx.get("names") or {}, ctx.get("groups") or {}
     now = {}
@@ -2127,11 +2169,11 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
             cmds.append({"command": "body.rename", "params": {"body": o, "name": tomb}})
             gone.append(tomb)
         cmds.append({"command": "solid.remove", "params": {"bodies": gone}})
-    for k, one in enumerate(state_files(st, ctx.get("src_dir"))):
-        cmds.append({"command": "file.insert_step", "params": {
-            "path": one, "name": _import_name(step, k)}})
+    inserts = [{"command": "file.insert_step", "params": {"path": one, "name": _import_name(step, k)}}
+               for k, one in enumerate(state_files(st, ctx.get("src_dir")))]
+    cmds.extend(inserts)
     built, err = lockstep(cli, cmds)
-    ok = False
+    ok, lost_now = False, []
     if not err:
         had = {b.get("name") for b in (ctx.get("built_before") or [])} | \
               {b.get("name") for b in (ctx.get("built") or [])}
@@ -2153,6 +2195,25 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
                 built = built2
                 names2, ok, groups2 = match_bodies(after, built, fresh)
                 rec["leftovers_removed"] = len(left)
+        if not ok:
+            # 3 Dec: every rebuilt body has its partner and only Fusion bodies are left without
+            # one. If SolidCraft says it left exactly such bodies out of the file, the state is
+            # Fusion's less those bodies (see import_lost).
+            alone = [b for b, pair in zip(after, names2.pairs or []) if not pair]
+            used = {b for pair in (names2.pairs or []) if pair for b in pair}
+            spare = [b.get("name") for b in built if b.get("name") not in used]
+            if alone and not spare:
+                refused = _import_losses(cli, inserts)
+                # bodies of an expanded linked design are named "Body1 [<component>]"; the STEP
+                # file, and so SolidCraft's warning, names them "Body1"
+                bare = [re.sub(r" \[[^\]]*\]$", "", b.get("name") or "") for b in alone]
+                if refused and len(alone) <= len(refused) and all(n in refused for n in bare):
+                    lost_now = alone
+                    ok = True
+                else:
+                    rec["import_losses"] = {
+                        "refused": sorted(refused) if refused is not None else "not read",
+                        "unpaired": [b.get("name") for b in alone][:10], "count": len(alone)}
     if not ok:
         del cmds[mark:]
         cmds.extend(saved)
@@ -2184,6 +2245,11 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
                     rec["volume_offsets"] = rec.get("volume_offsets", 0) + 1
     rec["lockstep"] = {"fusion_bodies": len(after), "built_bodies": len(built),
                        "matched": len(names2), "ok": True}
+    if lost_now:
+        import_lost.setdefault(threading.get_ident(), []).extend(
+            (b.get("name"), _sig(b)) for b in lost_now)
+        rec["lost_on_import"] = [b.get("name") for b in lost_now]
+        rec["lockstep"]["fusion_bodies"] -= len(lost_now)
     ctx["built"], ctx["names"], ctx["groups"] = built, names2, groups2
     ctx["sc_tl_len"] = len(lockstep_timeline.get(threading.get_ident()) or [])
     return True
@@ -2432,6 +2498,7 @@ def translate(doc, with_constraints=False, cli=None):
     ctx = {"sketches": set(), "constraints": with_constraints, "cli": cli,
            "src_dir": doc.get("_dir")}
     vol_offset[threading.get_ident()] = {}
+    import_lost[threading.get_ident()] = []
 
     # Fusion's auto-named model parameters ("d4") are driven by features, not set by hand, so
     # they cannot be re-created as inputs. Where a user parameter leans on one, substitute its
@@ -2572,7 +2639,7 @@ def translate(doc, with_constraints=False, cli=None):
                 fb = step.get("bodies_after")
                 if isinstance(fb, list):
                     checked_now = True
-                    fb = [b for b in fb if b.get("solid") is not False]
+                    fb = _without_lost([b for b in fb if b.get("solid") is not False])
                     names, ok, groups = match_bodies(fb, built)
                     if (not ok and kind.endswith("PatternFeature") and len(built) > len(fb)
                             and names.matched == len(fb)):
@@ -2600,7 +2667,7 @@ def translate(doc, with_constraints=False, cli=None):
             if use_frozen_state(step, cmds, mark, ctx, cli, rec):
                 checked_now = True
         if isinstance(step.get("bodies_after"), list):
-            ctx["fusion_bodies"] = [b for b in step["bodies_after"] if b.get("solid") is not False]
+            ctx["fusion_bodies"] = _without_lost([b for b in step["bodies_after"] if b.get("solid") is not False])
             if not checked_now and ctx.get("built") is not None:
                 # No build at this step, but Fusion may have renamed a body or moved it into
                 # a component: pair the names again against what stands in the rebuild.
@@ -2635,6 +2702,7 @@ def translate(doc, with_constraints=False, cli=None):
         "lockstep_ok": sum(1 for v in checked if v),
         "first_divergence": next((s["name"] for s in steps
                                   if s.get("lockstep") and not s["lockstep"]["ok"]), None),
+        "bodies_lost_on_import": len(import_lost.get(threading.get_ident()) or []),
         "design": doc.get("name"),
         "path": doc.get("path"),
         "units": doc.get("units"),
@@ -2911,7 +2979,16 @@ STATE_WANTED_CAP = 150
 
 def compare_to_fusion(report, rel_stem, volumes):
     """Judge a rebuilt design against Fusion's measurement of the original."""
-    want = report.get("fusion_final_volume_mm3") or volumes.get(rel_stem.lower())
+    _judge(report, rel_stem, volumes)
+    if report.get("bodies_lost_on_import") and report.get("fidelity") in ("exact", "exact-with-frozen-steps"):
+        # 3 Dec: the rebuild lacks bodies SolidCraft could not import from a frozen state, so it
+        # is not the design as Fusion has it, even when everything else pairs up
+        report["fidelity"] = "partial-but-matching"
+        report["fidelity_capped"] = "{} body(ies) lost on import".format(report["bodies_lost_on_import"])
+
+
+def _judge(report, rel_stem, volumes):
+    want =report.get("fusion_final_volume_mm3") or volumes.get(rel_stem.lower())
     v = report.get("verify") or {}
     if v.get("error") == "timeout":
         # Crosslink 2026-11-21: a build that ran out of time measured nothing; no grade (an
