@@ -1,7 +1,8 @@
 # Windows test: results
 
 The plan in [`windows-test.md`](windows-test.md), followed section by section on 29 and 30 November
-2026, on the same hub as the macOS run. Designs are named A to F; the mapping stays with the owner.
+2026, on the same hub as the macOS run, then the full night loop over all 215 designs from 30 November
+to 3 December. Designs are named A to J; the mapping stays with the owner.
 
 ## Machine
 
@@ -172,6 +173,69 @@ in SolidCraft and 1 diverges, so the grade and the drift do not change. The caus
 `INPUT_BUDGET_S` in ExtractTimeline: the faces a step works on are read before the step only during
 the first 30 minutes of a design visit. The Windows machine got further in that time than the Mac.
 The extraction therefore depends on the machine's speed (see open problem 9).
+
+## Full run: all 215 designs
+
+`nightloop.py --mem-cap 30 --jobs 4` over the whole hub, on main at 9c30ccf (with the fix for designs
+saved with a rolled-back marker), from 30 November 18:39 to 3 December. The run was paused once for
+other work on the machine and restarted twice:
+- once after Claude Code stopped the loop for low memory;
+- once to run the loop in its own terminal, outside Claude Code.
+
+| Pass | What Fusion read | Took |
+|---|---|---|
+| 1 | all 215 designs | about 7 h of extraction (in two sessions), translation 1 h 54 min |
+| 2 | 3,447 states in 119 designs | about 27 h, mostly the big assemblies (30 to 230 states per Fusion restart); translation 4 h 54 min |
+| 3 | 341 states in 7 designs | 5 h 39 min; translation 3 h 24 min |
+| 4 | 128 states in 1 design | stopped after two rounds without progress (see design H) |
+
+It ended with "two rounds without progress", not "done". Every design except H has everything the
+translator asked for.
+
+### Grades against macOS
+
+The macOS reference is main f4f6895, before the rolled-back-marker fix. Matched on the stem without
+the hub prefix, NFC-normalised.
+
+| Grade | macOS | Windows |
+|---|---|---|
+| exact | 30 | 30 |
+| exact with frozen steps | 96 | 94 |
+| imported as is | 50 | 50 |
+| partial but matching | 12 | 12 |
+| volume mismatch | 25 | 27 |
+| no grade | 2 | 2 |
+
+211 of 215 designs have the same grade, and no design exists on one side only. The four that differ:
+
+| Design | macOS | Windows | Cause |
+|---|---|---|---|
+| G | volume mismatch (0.566) | exact with frozen steps (7.2e-07) | The rolled-back-marker fix, which the macOS reference predates. Expected. |
+| H | exact with frozen steps, 491/289/202 (0.0184) | volume mismatch, 491/289/145 (0.0368) | Missing states (see below). |
+| I | exact with frozen steps, 11/9/2 | volume mismatch, 11/7/3 (0.0091) | `solidcraft-cli` 0.41.0 crashes at one fillet with "thread 'main' has overflowed its stack", every time. |
+| J | exact with frozen steps, 139/83/56 (0.0022) | volume mismatch, 139/107/0 (0.242) | Not found yet (see below). |
+
+Five more designs have the same grade but one step counted as translated on one side and frozen on
+the other, with the same or nearly the same drift.
+
+- **H** has 47 states that Fusion cannot reach on this machine. Opening the design and rolling the
+  timeline back to them takes Fusion past 33.6 GB with `--mem-cap 30`, and past 37 GB with
+  `--mem-cap 36`, before the first state is written; a cap of 36 already puts the hard cap at
+  63 GB of 64. The run with 36 got 40 of the 87 missing states, and its drift went from 0.086 to
+  0.0368. Environment, not code.
+- **I:** the crash is in SolidCraft, not in this repository. It is likely the main thread's smaller
+  stack on Windows (1 MB by default, against 8 MB on macOS).
+- **J:** the extraction is complete: schema 27, nothing pending, 97 state files, 137 steps with a
+  frozen state. Yet the translator freezes none of its steps. Instead it translates 107 and diverges
+  from step 3 on. The result is the same when J is translated again on its own. Comparing it step
+  by step with the macOS report is the next step.
+
+### Memory on Windows
+
+Twice during the run, free memory fell to a few GB while Fusion itself used about 20 GB. The cause
+was an `IPMClient.exe` left behind by a Fusion that the loop had ended. It kept running on its own and
+grew to 22 GB in RAM (91 GB private), later 34 GB. The loop now ends it once no Fusion is running
+(PR #3). In the last run it did so after both of its Fusion restarts.
 
 ## Open problems (described, not fixed: they concern macOS too)
 
