@@ -200,20 +200,21 @@ the hub prefix, NFC-normalised.
 | Grade | macOS | Windows |
 |---|---|---|
 | exact | 30 | 30 |
-| exact with frozen steps | 96 | 94 |
+| exact with frozen steps | 96 | 95 |
 | imported as is | 50 | 50 |
 | partial but matching | 12 | 12 |
-| volume mismatch | 25 | 27 |
+| volume mismatch | 25 | 26 |
 | no grade | 2 | 2 |
 
-211 of 215 designs have the same grade, and no design exists on one side only. The four that differ:
+After the full rebuild with PR #6 (below), 212 of 215 designs have the same grade, and no design
+exists on one side only. The four that differed in the night run:
 
 | Design | macOS | Windows | Cause |
 |---|---|---|---|
 | G | volume mismatch (0.566) | exact with frozen steps (7.2e-07) | The rolled-back-marker fix, which the macOS reference predates. Expected. |
 | H | exact with frozen steps, 491/289/202 (0.0184) | volume mismatch, 491/289/145 (0.0368) | Missing states (see below). |
 | I | exact with frozen steps, 11/9/2 | volume mismatch, 11/7/3 (0.0091) | `solidcraft-cli` 0.41.0 crashes at one fillet with "thread 'main' has overflowed its stack", every time. |
-| J | exact with frozen steps, 139/83/56 (0.0022) | volume mismatch, 139/107/0 (0.242) | Fusion's Windows STEP export of one linked body is not a closed solid; SolidCraft drops it (see below). |
+| J | exact with frozen steps, 139/83/56 (0.0022) | volume mismatch, 139/107/0 (0.242); now exact with frozen steps, 139/83/56 (0.0022) | Fusion's Windows STEP export of one linked body is not a closed solid; SolidCraft drops it. Matches with the macOS state file (see below). |
 
 Five more designs have the same grade but one step counted as translated on one side and frozen on
 the other, with the same or nearly the same drift.
@@ -244,8 +245,15 @@ the other, with the same or nearly the same drift.
   comparisons (`bodies_lost_on_import`). Translated again with that change, J gives 139/82/57 with
   all 120 lockstep checks passing and drift 0.0042 (the missing strip is about 0.002 of it). It is
   graded partial but matching, not exact: a rebuild short of a body is not the design as Fusion
-  has it (`fidelity_capped`). Using the macOS state file for that step, or a SolidCraft that
-  imports such a shell, would close the rest of the gap.
+  has it (`fidelity_capped`).
+
+  With the macOS state file for step 1 in place of the Windows one, J comes out exactly as on
+  macOS: 139/83/56, 121 of 121 lockstep checks, drift 0.0021806, exact with frozen steps. A
+  re-extraction on Windows would write the broken export again; J would then fall back to
+  partial but matching.
+
+  A full rebuild of all 215 designs with PR #6 (`--full`, about 6 h 30 min with `--jobs 4`)
+  changed J's grade and nothing else; no other design lost a body on import.
 
 ### Memory on Windows
 
